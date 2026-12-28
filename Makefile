@@ -23,7 +23,8 @@ TESTS        =  00-init  \
 		04-partition \
 		05-privileges \
 		06-aborted-xact \
-		07-queue-growth
+		07-queue-growth \
+		09-multi-db
 
 REGRESS      = $(patsubst test/sql/%.sql,%,$(TESTS))
 REGRESS_OPTS = --inputdir=test
