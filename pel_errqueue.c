@@ -639,6 +639,12 @@ pel_worker_entry_complete(void)
 #endif
 		SetLatch(&ProcGlobal->allProcs[pgprocno].procLatch);
 
+	/*
+	 * Undo the dsa_pin() done in pel_publish_queue(), so that the area is
+	 * freed when we detach from it.
+	 */
+	dsa_unpin(local_data.area);
+
 	/* Finally clean all local data structures */
 	pel_cleanup_local();
 }

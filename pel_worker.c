@@ -186,6 +186,8 @@ pel_get_queue_items(pelWorkerQueueItems *items)
 			items->stopping_pos[arrid] = pos;
 		}
 
+		lastdbid = dbid;
+
 		/* Reached current queue item, no more work to do. */
 		if (pos == pel->cur_err)
 			break;
@@ -467,12 +469,16 @@ pel_dynworker_main(Datum main_arg)
 		 */
 		pel_worker_entry_complete();
 
+		/*
+		 * Stop after the last item.  The position wraps around at the end of
+		 * the queue, so it can only be tested for equality.
+		 */
+		if (pos == limit)
+			break;
+
 		/* Move to the next item in the batch if any */
 		pos = PEL_POS_NEXT(pos);
 		elog(PEL_DEBUG, "pel_dynworker_main(): new pos after processing %d", pos);
-
-		if (pos > limit)
-			break;
 
 		LWLockAcquire(pel->lock, LW_SHARED);
 		new_dbid = pel_get_queue_item_dbid(pos);
