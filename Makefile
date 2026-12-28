@@ -22,7 +22,8 @@ TESTS        =  00-init  \
 		03-trig-fct \
 		04-partition \
 		05-privileges \
-		06-aborted-xact
+		06-aborted-xact \
+		07-queue-growth
 
 REGRESS      = $(patsubst test/sql/%.sql,%,$(TESTS))
 REGRESS_OPTS = --inputdir=test
