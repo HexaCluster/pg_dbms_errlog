@@ -294,9 +294,9 @@ pel_prepare_entry(void)
 
 			new_errors = dsa_get_address(local_data.area, new_perrors);
 
-			memcpy(new_errors, local_data.entry, sizeof(pelError) * local_data.entry->num_entries);
+			memcpy(new_errors, local_data.errors,
+				   sizeof(pelError) * local_data.entry->num_entries);
 
-			local_data.entry = NULL;
 			dsa_free(local_data.area, local_data.entry->perrors);
 			local_data.entry->perrors = new_perrors;
 			local_data.errors = new_errors;
