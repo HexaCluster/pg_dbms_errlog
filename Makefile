@@ -24,6 +24,7 @@ TESTS        =  00-init  \
 		05-privileges \
 		06-aborted-xact \
 		07-queue-growth \
+		08-queue-memory \
 		09-multi-db
 
 REGRESS      = $(patsubst test/sql/%.sql,%,$(TESTS))
