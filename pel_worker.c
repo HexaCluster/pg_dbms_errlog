@@ -49,8 +49,6 @@
 #define PS_DISPLAY(m)	set_ps_display(m)
 #endif
 
-#define PEL_WORKER_MAX_DB	10
-
 #define PEL_WORKER_INSERT "INSERT INTO %s.%s VALUES ('%s', %s, '%c', %s, %s, %s)"
 
 typedef struct pelWorkerQueueItems
@@ -161,7 +159,7 @@ pel_get_queue_items(pelWorkerQueueItems *items)
 		}
 
 		/* No more room for another worker */
-		if (arrid == -1 && items->nb_db >= PEL_WORKER_MAX_DB)
+		if (arrid == -1 && items->nb_db >= pel_max_workers)
 			break;
 
 		/*
