@@ -91,9 +91,6 @@
 #define Anum_pel_relid 1
 #define Anum_pel_errlogid 2
 
-#define MAX_PREPARED_STMT_SIZE   1048576
-
-
 PG_MODULE_MAGIC;
 
 #define PEL_TRANCHE_NAME		"pg_dbms_errlog"
@@ -187,6 +184,7 @@ static void pel_log_error(ErrorData *edata);
 static Size pel_memsize(void);
 char *lookupCachedPrepared(const char *preparedName);
 void removeCachedPrepared(const char *localPreparedName);
+void resetCachedPrepared(void);
 static void pel_setupCachedPreparedHash(void);
 void putCachedPrepared(const char *preparedName, const char *preparedStmt);
 char *get_relation_name(Oid relid);
@@ -213,7 +211,7 @@ typedef struct PreparedCacheKey
 typedef struct PreparedCacheEntry
 {
 	PreparedCacheKey key;
-	char preparedStmt[MAX_PREPARED_STMT_SIZE];
+	char *preparedStmt;
 } PreparedCacheEntry;
 
 static void
@@ -245,17 +243,27 @@ putCachedPrepared(const char *preparedName, const char *preparedStmt)
 	strncpy(key.preparedName, preparedName, sizeof(PreparedCacheKey));
 
 	entry = hash_search(PreparedCache, &key, HASH_ENTER, &found);
-	if (found)
+
+	/*
+	 * The entry may already exist: the hook caches the query at PREPARE
+	 * parse time, so a PREPARE that fails still left a cache entry behind,
+	 * and the client is free to reuse the same name afterwards.  Just
+	 * overwrite the cached query instead of raising an error (which used to
+	 * make a legitimate re-PREPARE fail).  We keep the query text in a
+	 * dynamically sized allocation in CacheMemoryContext rather than a fixed
+	 * 1MB buffer per entry.
+	 */
+	if (found && entry->preparedStmt != NULL)
 	{
-		elog(ERROR, "PREPAREDCACHE: Prepared statement '%s' already exist in cache with query: %s",
-				preparedName, entry->preparedStmt);
+		elog(DEBUG1, "PREPAREDCACHE: Replace prepared statement '%s'", preparedName);
+		pfree(entry->preparedStmt);
+		entry->preparedStmt = NULL;
 	}
 	else
-	{
 		elog(DEBUG1, "PREPAREDCACHE: Add prepared statement '%s' with query '%s'",
 				preparedName, preparedStmt);
-		strncpy(entry->preparedStmt, preparedStmt, sizeof(entry->preparedStmt));
-	}
+
+	entry->preparedStmt = MemoryContextStrdup(CacheMemoryContext, preparedStmt);
 }
 
 void
@@ -271,11 +279,39 @@ removeCachedPrepared(const char *preparedName)
 
 	entry = hash_search(PreparedCache, &key, HASH_REMOVE, &found);
 	if (found)
-		elog(DEBUG1, "PREPAREDCACHE: Prepared statement '%s' exist in cache with query '%s'",
-				preparedName, entry->preparedStmt);
+	{
+		elog(DEBUG1, "PREPAREDCACHE: Prepared statement '%s' removed from cache",
+				preparedName);
+		if (entry->preparedStmt != NULL)
+			pfree(entry->preparedStmt);
+	}
 	else
 		elog(DEBUG1, "PREPAREDCACHE: Prepared statement '%s' to remove not in cache",
 				preparedName);
+}
+
+/*
+ * Drop the whole prepared statement cache.  Used for "DEALLOCATE ALL", whose
+ * statement name is NULL.
+ */
+void
+resetCachedPrepared(void)
+{
+	HASH_SEQ_STATUS seq;
+	PreparedCacheEntry *entry;
+
+	if (PreparedCache == NULL)
+		return;
+
+	hash_seq_init(&seq, PreparedCache);
+	while ((entry = (PreparedCacheEntry *) hash_seq_search(&seq)) != NULL)
+	{
+		if (entry->preparedStmt != NULL)
+			pfree(entry->preparedStmt);
+	}
+
+	hash_destroy(PreparedCache);
+	PreparedCache = NULL;
 }
 
 char *
@@ -583,7 +619,16 @@ pel_ProcessUtility(PEL_PROCESSUTILITY_PROTO)
 	else if (IsA(parsetree, DeallocateStmt))
 	{
 		DeallocateStmt *stmt = (DeallocateStmt *) parsetree;
-		removeCachedPrepared(stmt->name);
+
+		/*
+		 * "DEALLOCATE ALL" carries a NULL statement name.  Passing it to
+		 * removeCachedPrepared() would strncpy() from a NULL pointer and
+		 * crash the backend, so drop the whole cache instead.
+		 */
+		if (stmt->name == NULL)
+			resetCachedPrepared();
+		else
+			removeCachedPrepared(stmt->name);
 	}
 
 	/* Excecute the utility command, we are not concerned */
