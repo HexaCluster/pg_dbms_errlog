@@ -38,6 +38,7 @@
 #include "utils/lsyscache.h"
 #include "utils/ps_status.h"
 #include "utils/snapmgr.h"
+#include "utils/syscache.h"
 
 #include "include/pg_dbms_errlog.h"
 #include "include/pel_worker.h"
@@ -372,11 +373,12 @@ pel_worker_main(Datum main_arg)
 void
 pel_dynworker_main(Datum main_arg)
 {
-	int				pos = DatumGetInt32(main_arg);
+	volatile int	pos = DatumGetInt32(main_arg);
 	pelWorkerEntry *entry;
 	pelWorkerError *error;
 	StringInfoData	sql;
-	int i, limit;;
+	volatile int	i;
+	int				limit;
 
 	pqsignal(SIGHUP, pel_sighup);
 	BackgroundWorkerUnblockSignals();
@@ -403,10 +405,22 @@ pel_dynworker_main(Datum main_arg)
 	set_config_option("pg_dbms_errlog.enabled", "off",
 			PGC_SUSET, PGC_S_SESSION, GUC_ACTION_SET, true, 0, false);
 
+	/*
+	 * Never wait indefinitely for a lock on the error log table.  Otherwise a
+	 * backend that holds a conflicting lock on that table (e.g. it dropped or
+	 * altered it in the same transaction that is now committing and waiting,
+	 * in synchronous mode, for us to process its errors) would deadlock with
+	 * us in a way the deadlock detector cannot see, hanging the backend
+	 * forever.
+	 */
+	set_config_option("lock_timeout", "60000",
+			PGC_SUSET, PGC_S_SESSION, GUC_ACTION_SET, true, 0, false);
+
 	for (;;)
 	{
 		Oid new_dbid;
 		int rc;
+		MemoryContext loopcontext = CurrentMemoryContext;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -425,11 +439,30 @@ pel_dynworker_main(Datum main_arg)
 
 			error = &entry->errors[i];
 
-			relnamespace = get_namespace_name(get_rel_namespace(error->err_relid));
-			Assert(relnamespace);
+			/*
+			 * The error log table might have been dropped between the moment
+			 * the error was queued and now.  Resolving its name would then
+			 * return NULL and crash in quote_identifier(), so skip the entry.
+			 */
+			if (!SearchSysCacheExists1(RELOID, ObjectIdGetDatum(error->err_relid)))
+			{
+				ereport(WARNING,
+						(errmsg("pg_dbms_errlog: error log table with oid %u no"
+								" longer exists, skipping queued error",
+								error->err_relid)));
+				continue;
+			}
 
+			relnamespace = get_namespace_name(get_rel_namespace(error->err_relid));
 			relname = get_rel_name(error->err_relid);
-			Assert(relname);
+			if (relnamespace == NULL || relname == NULL)
+			{
+				ereport(WARNING,
+						(errmsg("pg_dbms_errlog: could not resolve the name of"
+								" error log table with oid %u, skipping queued"
+								" error", error->err_relid)));
+				continue;
+			}
 
 			initStringInfo(&sql);
 			appendStringInfo(&sql, PEL_WORKER_INSERT,
@@ -443,13 +476,51 @@ pel_dynworker_main(Datum main_arg)
 					error->detail ? quote_literal_cstr(error->detail) : "NULL"
 					);
 			pgstat_report_activity(STATE_RUNNING, sql.data);
-			SPI_execute(sql.data, false, 0);
-                        if (rc != SPI_OK_INSERT)
-                        if (SPI_processed != 1)
-                                ereport(WARNING,
-						(errmsg("SPI execution failure (rc=%d) on query: %s",
-											rc, sql.data)));
-			elog(PEL_DEBUG, "pel_dynworker_main(): inserted %ld rows", SPI_processed);
+
+			/*
+			 * Run the INSERT in an internal subtransaction so that a failure
+			 * (constraint violation, trigger error, missing privilege, lock
+			 * timeout, ...) does not abort the whole worker.  If we let the
+			 * error propagate, the worker exits with BGW_NEVER_RESTART, the
+			 * queue entry is never marked processed, and any backend waiting
+			 * synchronously for it hangs forever.  We log the failure and move
+			 * on, so the entry is still marked processed below.
+			 */
+			PG_TRY();
+			{
+				int rc2;
+
+				BeginInternalSubTransaction(NULL);
+				rc2 = SPI_execute(sql.data, false, 0);
+				if (rc2 != SPI_OK_INSERT || SPI_processed != 1)
+					ereport(WARNING,
+							(errmsg("pg_dbms_errlog: SPI execution failure"
+									" (rc=%d, processed=%lu) on query: %s",
+									rc2, (unsigned long) SPI_processed,
+									sql.data)));
+				else
+					elog(PEL_DEBUG, "pel_dynworker_main(): inserted %lu rows",
+							(unsigned long) SPI_processed);
+				ReleaseCurrentSubTransaction();
+			}
+			PG_CATCH();
+			{
+				ErrorData  *edata;
+
+				MemoryContextSwitchTo(loopcontext);
+				edata = CopyErrorData();
+				FlushErrorState();
+
+				ereport(WARNING,
+						(errmsg("pg_dbms_errlog: could not log error into"
+								" \"%s\".\"%s\": %s",
+								relnamespace, relname, edata->message)));
+				FreeErrorData(edata);
+
+				RollbackAndReleaseCurrentSubTransaction();
+			}
+			PG_END_TRY();
+
 			pgstat_report_activity(STATE_IDLE, NULL);
 
 			pfree(sql.data);
