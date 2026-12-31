@@ -105,6 +105,15 @@ is 60s.
 Number of dynamic background workers that can be launched simultaneously.  Note
 that for now it can only happen on different databases.  Default is 1.
 
+- *pg_dbms_errlog.worker_lock_timeout*
+
+Maximum time, in milliseconds, the background worker waits for a lock on an
+error log table before giving up on a queued error (the error is then dropped
+and a warning is written to the server log). This prevents a backend that holds
+a conflicting lock on the error log table while waiting synchronously for the
+worker from hanging forever. A value of `0` disables the timeout, restoring an
+unbounded wait. Default is `60000` (60s). This setting is `PGC_SIGHUP`.
+
 ### [Use of the extension](#use-of-the-extension)
 
 Enabling error logging for a table is done through the call of procedure

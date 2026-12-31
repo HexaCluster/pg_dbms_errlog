@@ -411,10 +411,17 @@ pel_dynworker_main(Datum main_arg)
 	 * altered it in the same transaction that is now committing and waiting,
 	 * in synchronous mode, for us to process its errors) would deadlock with
 	 * us in a way the deadlock detector cannot see, hanging the backend
-	 * forever.
+	 * forever.  The timeout is configurable through
+	 * pg_dbms_errlog.worker_lock_timeout (0 restores the old, unbounded wait).
 	 */
-	set_config_option("lock_timeout", "60000",
-			PGC_SUSET, PGC_S_SESSION, GUC_ACTION_SET, true, 0, false);
+	{
+		char		lock_timeout_str[32];
+
+		snprintf(lock_timeout_str, sizeof(lock_timeout_str), "%d",
+				 pel_worker_lock_timeout);
+		set_config_option("lock_timeout", lock_timeout_str,
+				PGC_SUSET, PGC_S_SESSION, GUC_ACTION_SET, true, 0, false);
+	}
 
 	for (;;)
 	{

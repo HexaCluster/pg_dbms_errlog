@@ -142,6 +142,7 @@ static bool pel_done = false;
 static bool pel_enabled = false;
 int pel_frequency = 60;
 int pel_max_workers = 1;
+int pel_worker_lock_timeout = 60000;
 int  pel_reject_limit = -1;
 static char *query_tag = NULL;
 static int pel_synchronous = PEL_SYNC_XACT;
@@ -394,6 +395,21 @@ _PG_init(void)
 				max_worker_processes,
 				PGC_POSTMASTER,
 				0,
+				NULL,
+				NULL,
+				NULL);
+
+	DefineCustomIntVariable("pg_dbms_errlog.worker_lock_timeout",
+				"Maximum time the background worker waits for a lock on an"
+				" error log table before giving up on a queued error. A value"
+				" of 0 disables the timeout (the worker waits indefinitely).",
+				NULL,
+				&pel_worker_lock_timeout,
+				60000,
+				0,
+				INT_MAX,
+				PGC_SIGHUP,
+				GUC_UNIT_MS,
 				NULL,
 				NULL,
 				NULL);
