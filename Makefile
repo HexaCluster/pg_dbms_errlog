@@ -25,7 +25,10 @@ TESTS        =  00-init  \
 		06-aborted-xact \
 		07-queue-growth \
 		08-queue-memory \
-		09-multi-db
+		09-multi-db \
+		10-deallocate-all \
+		11-dropped-errtable \
+		12-worker-insert-failure
 
 REGRESS      = $(patsubst test/sql/%.sql,%,$(TESTS))
 REGRESS_OPTS = --inputdir=test
