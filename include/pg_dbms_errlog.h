@@ -31,7 +31,7 @@
 #if PG_VERSION_NUM >= 100000
 
 #define PEL_POS_PREV(pos)	( ((pos) == 0) ? pel->max_errs : (pos) - 1)
-#define PEL_POS_NEXT(pos)	( ((pos) >= pel->max_errs) ? 0 : (pos) + 1)
+#define PEL_POS_NEXT(pos)	( ((pos) + 1 >= pel->max_errs) ? 0 : (pos) + 1)
 
 #define PEL_DEBUG		(pel_debug ? WARNING : DEBUG1)
 

@@ -49,8 +49,6 @@
 #define PS_DISPLAY(m)	set_ps_display(m)
 #endif
 
-#define PEL_WORKER_MAX_DB	10
-
 #define PEL_WORKER_INSERT "INSERT INTO %s.%s VALUES ('%s', %s, '%c', %s, %s, %s)"
 
 typedef struct pelWorkerQueueItems
@@ -161,7 +159,7 @@ pel_get_queue_items(pelWorkerQueueItems *items)
 		}
 
 		/* No more room for another worker */
-		if (arrid == -1 && items->nb_db >= PEL_WORKER_MAX_DB)
+		if (arrid == -1 && items->nb_db >= pel_max_workers)
 			break;
 
 		/*
@@ -185,6 +183,8 @@ pel_get_queue_items(pelWorkerQueueItems *items)
 			/* Remember the last position seen for that db */
 			items->stopping_pos[arrid] = pos;
 		}
+
+		lastdbid = dbid;
 
 		/* Reached current queue item, no more work to do. */
 		if (pos == pel->cur_err)
@@ -467,12 +467,16 @@ pel_dynworker_main(Datum main_arg)
 		 */
 		pel_worker_entry_complete();
 
+		/*
+		 * Stop after the last item.  The position wraps around at the end of
+		 * the queue, so it can only be tested for equality.
+		 */
+		if (pos == limit)
+			break;
+
 		/* Move to the next item in the batch if any */
 		pos = PEL_POS_NEXT(pos);
 		elog(PEL_DEBUG, "pel_dynworker_main(): new pos after processing %d", pos);
-
-		if (pos > limit)
-			break;
 
 		LWLockAcquire(pel->lock, LW_SHARED);
 		new_dbid = pel_get_queue_item_dbid(pos);
