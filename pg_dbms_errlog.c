@@ -690,6 +690,14 @@ pel_ExecutorStart(QueryDesc *queryDesc, int eflags)
 				current_dml_kind = '?';
 		}
 
+		/*
+		 * Only capture bind parameters for the top level statement, and
+		 * allocate them in TopTransactionContext.  The previous code rebuilt
+		 * current_bind_parameters at every nesting level, in the (short
+		 * lived) memory context of the inner query: the outer pointer was
+		 * then freed from a context that had already been reset, causing a
+		 * "double free or corruption" abort on nested EXECUTE ... USING.
+		 */
 		if (exec_nested_level == 0)
 		{
 			pel_done = false;
@@ -698,14 +706,16 @@ pel_ExecutorStart(QueryDesc *queryDesc, int eflags)
 				pfree(current_bind_parameters);
 				current_bind_parameters = NULL;
 			}
-		}
 
-		if (!pel_done)
-		{
 			if (queryDesc->params && queryDesc->params->numParams > 0)
-				current_bind_parameters = BuildParamLogString(queryDesc->params, NULL, -1);
-			else
-				current_bind_parameters = NULL;
+			{
+				MemoryContext oldcontext;
+
+				oldcontext = MemoryContextSwitchTo(TopTransactionContext);
+				current_bind_parameters =
+					BuildParamLogString(queryDesc->params, NULL, -1);
+				MemoryContextSwitchTo(oldcontext);
+			}
 		}
 	}
 
