@@ -14,7 +14,6 @@
 
 #include "postgres.h"
 
-#if PG_VERSION_NUM >= 100000
 
 #include "miscadmin.h"
 #include "storage/lwlock.h"
@@ -375,11 +374,7 @@ pel_publish_queue(bool sync)
 		 * be notify, otherwise we know it was already processed so we can
 		 * inform caller.
 		 */
-#if PG_VERSION_NUM < 170000
-		if (queue.entries[pos].pgprocno == MyProc->pgprocno)
-#else
-		if (queue.entries[pos].pgprocno == (MyProc->vxid).procNumber)
-#endif
+		if (queue.entries[pos].pgprocno == PEL_MYPROCNO())
 			queue.entries[pos].notify = true;
 		else
 			local_data.last_pos = -1;
@@ -419,11 +414,7 @@ pel_publish_queue(bool sync)
 	local_data.last_pos = pos;
 
 	queue.entries[pos].dbid = MyDatabaseId;
-#if PG_VERSION_NUM < 170000
-	queue.entries[pos].pgprocno = MyProc->pgprocno;
-#else
-	queue.entries[pos].pgprocno = (MyProc->vxid).procNumber;
-#endif
+	queue.entries[pos].pgprocno = PEL_MYPROCNO();
 	queue.entries[pos].handle = dsa_get_handle(local_data.area);
 	queue.entries[pos].pentry = local_data.pentry;
 	queue.entries[pos].notify = sync;
@@ -455,11 +446,7 @@ wait_for_bgworker:
 		int		sleep_time = 1;
 		bool	processed;
 
-#if PG_VERSION_NUM < 170000
-		while (bgw_procno == INVALID_PGPROCNO)
-#else
-		while (bgw_procno == INVALID_PROC_NUMBER)
-#endif
+		while (bgw_procno == PEL_INVALID_PROCNO)
 		{
 			/*
 			 * If we're in the middle of an error interruption, interrupts will
@@ -496,11 +483,7 @@ wait_for_bgworker:
 		 */
 		elog(PEL_DEBUG, "pel_publish_queue(): sleep until the launched dynamic"
 				" bgworker wakes us, procno: %d",
-#if PG_VERSION_NUM < 170000
-				MyProc->pgprocno
-#else
-				(MyProc->vxid).procNumber
-#endif
+				PEL_MYPROCNO()
 				);
 		processed = false;
 		while (!processed)
@@ -514,11 +497,7 @@ wait_for_bgworker:
 			ResetLatch(&MyProc->procLatch);
 			elog(PEL_DEBUG, "pel_publish_queue() woke up, rc: %d"
 					" (procno: %d)", rc,
-#if PG_VERSION_NUM < 170000
-					MyProc->pgprocno
-#else
-					(MyProc->vxid).procNumber
-#endif
+					PEL_MYPROCNO()
 					);
 
 			/*
@@ -553,18 +532,10 @@ wait_for_bgworker:
 			 * entry at the given position now belongs to another backend.
 			 */
 			elog(PEL_DEBUG, "pel_publish_queue(): Checking if item at pos %d is processed %d (queue.pgprocno: %d / MyProc->pgprocno: %d.", pos, queue.entries[pos].processed, queue.entries[pos].pgprocno,
-#if PG_VERSION_NUM < 170000
-					MyProc->pgprocno
-#else
-					(MyProc->vxid).procNumber
-#endif
+					PEL_MYPROCNO()
 					);
 			processed = (queue.entries[pos].processed ||
-#if PG_VERSION_NUM < 170000
-					queue.entries[pos].pgprocno != MyProc->pgprocno
-#else
-					queue.entries[pos].pgprocno != (MyProc->vxid).procNumber
-#endif
+					queue.entries[pos].pgprocno != PEL_MYPROCNO()
 					);
 			LWLockRelease(pel->lock);
 
@@ -623,20 +594,12 @@ pel_worker_entry_complete(void)
 	if (queue.entries[local_data.pos].notify)
 		pgprocno = queue.entries[local_data.pos].pgprocno;
 	else
-#if PG_VERSION_NUM < 170000
-		pgprocno = INVALID_PGPROCNO;
-#else
-		pgprocno = INVALID_PROC_NUMBER;
-#endif
+		pgprocno = PEL_INVALID_PROCNO;
 	LWLockRelease(pel->lock);
 
 	elog(PEL_DEBUG, "pel_worker_entry_complete(): notify caller %d if it was required after releasing pel->lock", pgprocno);
 	/* Notify caller if it was required after releasing pel->lock */
-#if PG_VERSION_NUM < 170000
-	if (pgprocno != INVALID_PGPROCNO)
-#else
-	if (pgprocno != INVALID_PROC_NUMBER)
-#endif
+	if (pgprocno != PEL_INVALID_PROCNO)
 		SetLatch(&ProcGlobal->allProcs[pgprocno].procLatch);
 
 	/*
@@ -885,4 +848,3 @@ pel_queue_error(Oid err_relid, int sqlstate, char *errmessage, char cmdtype,
 	return true;
 }
 
-#endif

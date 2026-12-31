@@ -17,12 +17,7 @@
 
 #include "access/genam.h"
 #include "access/heapam.h"
-#if PG_VERSION_NUM >= 130000
 #include "access/table.h"
-#else
-/* for imported functions */
-#include "mb/pg_wchar.h"
-#endif
 #include "access/xact.h"
 #include "catalog/dependency.h"
 #include "catalog/namespace.h"
@@ -31,7 +26,6 @@
 #include "executor/executor.h"
 #include "executor/spi.h"
 #include "funcapi.h"
-#include "miscadmin.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
 #include "parser/analyze.h"
@@ -46,9 +40,6 @@
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
-#if PG_VERSION_NUM < 110000
-#include "utils/memutils.h"
-#endif
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/varlena.h"
@@ -61,8 +52,8 @@
 #include "include/pg_dbms_errlog.h"
 #include "include/pel_errqueue.h"
 
-#if PG_VERSION_NUM < 100000
-#error Minimum version of PostgreSQL required is 10
+#if PG_VERSION_NUM < 130000
+#error Minimum version of PostgreSQL required is 13
 #endif
 
 /* Define ProcessUtility hook proto/parameters following the PostgreSQL version */
@@ -79,12 +70,6 @@
 					QueryEnvironment *queryEnv, DestReceiver *dest, \
 					QueryCompletion *qc
 #define PEL_PROCESSUTILITY_ARGS pstmt, queryString, context, params, queryEnv, dest, qc
-#else
-#define PEL_PROCESSUTILITY_PROTO PlannedStmt *pstmt, const char *queryString, \
-					ProcessUtilityContext context, ParamListInfo params, \
-					QueryEnvironment *queryEnv, DestReceiver *dest, \
-					char *completionTag
-#define PEL_PROCESSUTILITY_ARGS pstmt, queryString, context, params, queryEnv, dest, completionTag
 #endif
 
 #define PEL_REGISTRATION_TABLE "register_errlog_tables"
@@ -191,18 +176,6 @@ void putCachedPrepared(const char *preparedName, const char *preparedStmt);
 char *get_relation_name(Oid relid);
 void generate_error_message (ErrorData *edata, StringInfoData *buf);
 void append_with_tabs(StringInfo buf, const char *str);
-#if PG_VERSION_NUM < 130000
-/* Copied from src/backend/nodes/params.c for older versions */
-char *BuildParamLogString(ParamListInfo params, char **knownTextValues, int maxlen);
-/* Copied from src/backend/utils/mb/stringinfo_mb.c */
-void appendStringInfoStringQuoted(StringInfo str, const char *s, int maxlen);
-/* Copied from src/backend/access/transam/xact.c */
-/* Adapted from src/backend/nodes/list.c */
-static List *list_copy_deep(const List *oldlist);
-#endif
-#if PG_VERSION_NUM < 110000
-static void appendBinaryStringInfoNT(StringInfo str, const char *data, int datalen);
-#endif
 
 typedef struct PreparedCacheKey
 {
@@ -581,15 +554,9 @@ pel_shmem_startup(void)
 
 		/* First time through ... */
 		pel->bgw_saved_cur = 0;
-#if PG_VERSION_NUM < 170000
-		pg_atomic_init_u32(&pel->bgw_procno, INVALID_PGPROCNO);
-		StaticAssertStmt(sizeof(INVALID_PGPROCNO <= sizeof(pel->bgw_procno)),
-				"INVALID_PGPROCNO is bigger for uint32");
-#else
-		pg_atomic_init_u32(&pel->bgw_procno, INVALID_PROC_NUMBER);
-		StaticAssertStmt(sizeof(INVALID_PROC_NUMBER <= sizeof(pel->bgw_procno)),
-				"INVALID_PROC_NUMBER is bigger for uint32");
-#endif
+		pg_atomic_init_u32(&pel->bgw_procno, PEL_INVALID_PROCNO);
+		StaticAssertStmt(sizeof(PEL_INVALID_PROCNO <= sizeof(pel->bgw_procno)),
+				"PEL_INVALID_PROCNO is bigger for uint32");
 		pel->lock = &(GetNamedLWLockTranche(PEL_TRANCHE_NAME))->lock;
 		pel->pel_dsa_handle = DSM_HANDLE_INVALID;
 		pel->pqueue = InvalidDsaPointer;
@@ -670,9 +637,6 @@ pel_ProcessUtility(PEL_PROCESSUTILITY_PROTO)
 				is_commit = true;
 			}
 			else if (qc->commandTag != CMDTAG_ROLLBACK)
-				is_commit = true;
-#else
-			if (strcmp(completionTag, "ROLLBACK") != 0)
 				is_commit = true;
 #endif
 
@@ -1172,228 +1136,3 @@ generate_error_message (ErrorData *edata, StringInfoData *buf)
 		appendStringInfoChar(buf, '\n');
 	}
 }
-
-#if PG_VERSION_NUM < 130000
-/*
- * BuildParamLogString
- *              Return a string that represents the parameter list, for logging.
- *
- * If caller already knows textual representations for some parameters, it can
- * pass an array of exactly params->numParams values as knownTextValues, which
- * can contain NULLs for any unknown individual values.  NULL can be given if
- * no parameters are known.
- *
- * If maxlen is >= 0, that's the maximum number of bytes of any one
- * parameter value to be printed; an ellipsis is added if the string is
- * longer.  (Added quotes are not considered in this calculation.)
- */
-char *
-BuildParamLogString(ParamListInfo params, char **knownTextValues, int maxlen)
-{
-	MemoryContext tmpCxt,
-				oldCxt;
-	StringInfoData buf;
-
-	/*
-	 * NB: think not of returning params->paramValuesStr!  It may have been
-	 * generated with a different maxlen, and so be unsuitable.  Besides that,
-	 * this is the function used to create that string.
-	 */
-
-	/*
-	 * No work if the param fetch hook is in use.  Also, it's not possible to
-	 * do this in an aborted transaction.  (It might be possible to improve on
-	 * this last point when some knownTextValues exist, but it seems tricky.)
-	 */
-	if (params->paramFetch != NULL ||
-		IsAbortedTransactionBlockState())
-		return NULL;
-
-	/* Initialize the output stringinfo, in caller's memory context */
-	initStringInfo(&buf);
-
-	/* Use a temporary context to call output functions, just in case */
-	tmpCxt = AllocSetContextCreate(CurrentMemoryContext,
-								   "BuildParamLogString",
-								   ALLOCSET_DEFAULT_SIZES);
-	oldCxt = MemoryContextSwitchTo(tmpCxt);
-
-	for (int paramno = 0; paramno < params->numParams; paramno++)
-	{
-		ParamExternData *param = &params->params[paramno];
-
-		appendStringInfo(&buf,
-						 "%s$%d = ",
-						 paramno > 0 ? ", " : "",
-						 paramno + 1);
-
-		if (param->isnull || !OidIsValid(param->ptype))
-			appendStringInfoString(&buf, "NULL");
-		else
-		{
-			if (knownTextValues != NULL && knownTextValues[paramno] != NULL)
-				appendStringInfoStringQuoted(&buf, knownTextValues[paramno],
-											 maxlen);
-			else
-			{
-				Oid                     typoutput;
-				bool            typisvarlena;
-				char       *pstring;
-
-				getTypeOutputInfo(param->ptype, &typoutput, &typisvarlena);
-				pstring = OidOutputFunctionCall(typoutput, param->value);
-				appendStringInfoStringQuoted(&buf, pstring, maxlen);
-			}
-		}
-	}
-
-	MemoryContextSwitchTo(oldCxt);
-	MemoryContextDelete(tmpCxt);
-
-	return buf.data;
-}
-
-/*
- * appendStringInfoStringQuoted
- *
- * Append up to maxlen bytes from s to str, or the whole input string if
- * maxlen < 0, adding single quotes around it and doubling all single quotes.
- * Add an ellipsis if the copy is incomplete.
- */
-void
-appendStringInfoStringQuoted(StringInfo str, const char *s, int maxlen)
-{
-	char       *copy = NULL;
-	const char *chunk_search_start,
-			   *chunk_copy_start,
-			   *chunk_end;
-	int                     slen;
-	bool            ellipsis;
-
-	Assert(str != NULL);
-
-
-	slen = strlen(s);
-	if (maxlen >= 0 && maxlen < slen)
-	{
-		int                     finallen = pg_mbcliplen(s, slen, maxlen);
-
-		copy = pnstrdup(s, finallen);
-		chunk_search_start = copy;
-		chunk_copy_start = copy;
-
-		ellipsis = true;
-	}
-	else
-	{
-		chunk_search_start = s;
-		chunk_copy_start = s;
-
-		ellipsis = false;
-	}
-
-	appendStringInfoCharMacro(str, '\'');
-
-	while ((chunk_end = strchr(chunk_search_start, '\'')) != NULL)
-	{
-		/* copy including the found delimiting ' */
-		appendBinaryStringInfoNT(str,
-								 chunk_copy_start,
-								 chunk_end - chunk_copy_start + 1);
-
-		/* in order to double it, include this ' into the next chunk as well */
-		chunk_copy_start = chunk_end;
-		chunk_search_start = chunk_end + 1;
-	}
-
-	/* copy the last chunk and terminate */
-	if (ellipsis)
-		appendStringInfo(str, "%s...'", chunk_copy_start);
-	else
-		appendStringInfo(str, "%s'", chunk_copy_start);
-
-	if (copy)
-		pfree(copy);
-}
-
-#ifdef USE_ASSERT_CHECKING
-/*
- * Check that the specified List is valid (so far as we can tell).
- */
-static void
-check_list_invariants(const List *list)
-{
-	if (list == NIL)
-		return;
-
-	Assert(list->length > 0);
-	Assert(list->head != NULL);
-	Assert(list->tail != NULL);
-
-	Assert(list->type == T_List ||
-		   list->type == T_IntList ||
-		   list->type == T_OidList);
-
-	if (list->length == 1)
-		Assert(list->head == list->tail);
-	if (list->length == 2)
-		Assert(list->head->next == list->tail);
-	Assert(list->tail->next == NULL);
-}
-#else
-#define check_list_invariants(l)
-#endif							/* USE_ASSERT_CHECKING */
-
-/*
- * Return a deep copy of the specified list.
- *
- * The list elements are copied via copyObject(), so that this function's
- * idea of a "deep" copy is considerably deeper than what list_free_deep()
- * means by the same word.
- */
-static List *
-list_copy_deep(const List *oldlist)
-{
-	List	   *newlist = NIL;
-	ListCell   *lc;
-
-	if (oldlist == NIL)
-		return NIL;
-
-	if (oldlist->type != T_List)
-	{
-		/* Should not be reached in our code */
-		elog(ERROR, "list type unsupported");
-	}
-
-	/* This is only sensible for pointer Lists */
-	Assert(IsA(oldlist, List));
-
-	foreach(lc, oldlist)
-		newlist = lappend(newlist, copyObjectImpl(lfirst(lc)));
-
-	check_list_invariants(newlist);
-	return newlist;
-}
-#endif
-
-#if PG_VERSION_NUM < 110000
-/*
- * appendBinaryStringInfoNT
- *
- * Append arbitrary binary data to a StringInfo, allocating more space
- * if necessary. Does not ensure a trailing null-byte exists.
- */
-static void
-appendBinaryStringInfoNT(StringInfo str, const char *data, int datalen)
-{
-	Assert(str != NULL);
-
-	/* Make more room if needed */
-	enlargeStringInfo(str, datalen);
-
-	/* OK, append the data */
-	memcpy(str->data + str->len, data, datalen);
-	str->len += datalen;
-}
-#endif

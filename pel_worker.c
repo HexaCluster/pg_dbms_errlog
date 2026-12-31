@@ -14,7 +14,6 @@
 
 #include "postgres.h"
 
-#if PG_VERSION_NUM >= 100000
 
 #include "access/xact.h"
 #include "commands/dbcommands.h"
@@ -44,11 +43,7 @@
 #include "include/pel_worker.h"
 #include "include/pel_errqueue.h"
 
-#if PG_VERSION_NUM < 130000
-#define PS_DISPLAY(m)	set_ps_display(m, false)
-#else
 #define PS_DISPLAY(m)	set_ps_display(m)
-#endif
 
 #define PEL_WORKER_INSERT "INSERT INTO %s.%s VALUES ('%s', %s, '%c', %s, %s, %s)"
 
@@ -217,17 +212,9 @@ pel_worker_main(Datum main_arg)
 		palloc(sizeof(BackgroundWorkerHandle *) * pel_max_workers);
 
 	elog(PEL_DEBUG, "pel_worker_main(): set bgworker procno: %d",
-#if PG_VERSION_NUM < 170000
-		 MyProc->pgprocno
-#else
-		(MyProc->vxid).procNumber
-#endif
+		 PEL_MYPROCNO()
 	);
-#if PG_VERSION_NUM < 170000
-	pg_atomic_write_u32(&pel->bgw_procno, MyProc->pgprocno);
-#else
-	pg_atomic_write_u32(&pel->bgw_procno, (MyProc->vxid).procNumber);
-#endif
+	pg_atomic_write_u32(&pel->bgw_procno, PEL_MYPROCNO());
 	pel_init_dsm(true);
 
 	for (;;)
@@ -266,9 +253,7 @@ pel_worker_main(Datum main_arg)
 			sprintf(worker.bgw_function_name, "pel_dynworker_main");
 			snprintf(worker.bgw_name, BGW_MAXLEN, "pel dyn worker for db %u",
 					items.dbs[i]);
-#if PG_VERSION_NUM >= 110000
 			sprintf(worker.bgw_type, "pg_dbms_errlog");
-#endif
 			worker.bgw_main_arg = Int32GetDatum(items.starting_pos[i]);
 			worker.bgw_notify_pid = MyProcPid;
 
@@ -302,36 +287,20 @@ pel_worker_main(Datum main_arg)
 				case BGWH_POSTMASTER_DIED:
 					/* postmaster died, simply exit */
 					elog(PEL_DEBUG, "pel_worker_main(): set bgworker procno: %d",
-#if PG_VERSION_NUM < 170000
-						INVALID_PGPROCNO
-#else
-						INVALID_PROC_NUMBER
-#endif
+						PEL_INVALID_PROCNO
 						);
 					pg_atomic_write_u32(&pel->bgw_procno,
-#if PG_VERSION_NUM < 170000
-						INVALID_PGPROCNO
-#else
-						INVALID_PROC_NUMBER
-#endif
+						PEL_INVALID_PROCNO
 						);
 					exit(1);
 					break;
 				default:
 					/* should not happen */
 					elog(PEL_DEBUG, "pel_worker_main(): set bgworker procno: %d",
-#if PG_VERSION_NUM < 170000
-						INVALID_PGPROCNO
-#else
-						INVALID_PROC_NUMBER
-#endif
+						PEL_INVALID_PROCNO
 						);
 					pg_atomic_write_u32(&pel->bgw_procno,
-#if PG_VERSION_NUM < 170000
-						INVALID_PGPROCNO
-#else
-						INVALID_PROC_NUMBER
-#endif
+						PEL_INVALID_PROCNO
 						);
 					elog(WARNING, "unexpected worker status %d", status);
 					exit(1);
@@ -355,11 +324,7 @@ pel_worker_main(Datum main_arg)
 
 		PS_DISPLAY("sleeping");
 		elog(PEL_DEBUG, "pel_worker_main(): sleeping (procno: %d)",
-#if PG_VERSION_NUM < 170000
-		MyProc->pgprocno
-#else
-		(MyProc->vxid).procNumber
-#endif
+		PEL_MYPROCNO()
 			 );
 		rc = WaitLatch(&MyProc->procLatch,
 				WL_LATCH_SET | WL_TIMEOUT | WL_POSTMASTER_DEATH,
@@ -397,9 +362,7 @@ pel_dynworker_main(Datum main_arg)
 
 	/* XXX should we use a non privileged user here? */
 	BackgroundWorkerInitializeConnectionByOid(entry->dbid, InvalidOid
-#if PG_VERSION_NUM >= 110000
 			,0
-#endif
 			);
 
 	set_config_option("pg_dbms_errlog.enabled", "off",
@@ -569,4 +532,3 @@ pel_dynworker_main(Datum main_arg)
 	pgstat_report_activity(STATE_IDLE, NULL);
 	elog(LOG, "pg_dbms_errlog dynamic worker for db %u finished", entry->dbid);
 }
-#endif			/* pg10 */

@@ -16,7 +16,6 @@
 
 #include "postgres.h"
 
-#if PG_VERSION_NUM >= 100000
 /*
  * pg_attribute_noreturn() was removed in PG19; pg_noreturn (C23 prefix form)
  * cannot be combined with PGDLLEXPORT.  Use __attribute__((noreturn)) as a
@@ -24,5 +23,4 @@
  */
 PGDLLEXPORT void pel_worker_main(Datum main_arg) __attribute__((noreturn));
 PGDLLEXPORT void pel_dynworker_main(Datum main_arg);
-#endif			/* pg10 */
 #endif			/* _PEL_WORKER_H */

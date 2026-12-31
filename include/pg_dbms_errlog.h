@@ -20,15 +20,20 @@
 #include "storage/lwlock.h"
 #include "utils/dsa.h"
 
-#if PG_VERSION_NUM < 120000
-#define table_open(r,l)		heap_open(r,l)
-#define table_openrv(r,l)	heap_openrv(r,l)
-#define table_close(r,l)	heap_close(r,l)
-#endif
-
 #define PEL_NAMESPACE_NAME "dbms_errlog"
 
-#if PG_VERSION_NUM >= 100000
+/*
+ * The backend "proc number" was called pgprocno and lived in PGPROC until
+ * PostgreSQL 17, where it moved to MyProc->vxid.procNumber and the invalid
+ * sentinel was renamed.  Hide the difference behind these helpers.
+ */
+#if PG_VERSION_NUM < 170000
+#define PEL_MYPROCNO()		(MyProc->pgprocno)
+#define PEL_INVALID_PROCNO	INVALID_PGPROCNO
+#else
+#define PEL_MYPROCNO()		((MyProc->vxid).procNumber)
+#define PEL_INVALID_PROCNO	INVALID_PROC_NUMBER
+#endif
 
 #define PEL_POS_PREV(pos)	( ((pos) == 0) ? pel->max_errs : (pos) - 1)
 #define PEL_POS_NEXT(pos)	( ((pos) + 1 >= pel->max_errs) ? 0 : (pos) + 1)
@@ -52,7 +57,6 @@ typedef struct pelSharedState {
 /* Links to shared memory state */
 extern pelSharedState *pel;
 extern dsa_area *pel_area;
-#endif
 
 /* GUC variables */
 extern bool pel_debug;
